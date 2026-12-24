@@ -1,0 +1,36 @@
+# The passwords and key here are for local use only.
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: webhooks
+      POSTGRES_USER: webhooks
+      POSTGRES_PASSWORD: local-only
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # -h 127.0.0.1 skips the temporary server that the image runs during its first setup.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U webhooks -d webhooks"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/webhooks
+      DB_USERNAME: webhooks
+      DB_PASSWORD: local-only
+      API_KEY: ${API_KEY:-local-dev-key}
+    ports:
+      - "127.0.0.1:8080:8080" # reachable from this computer only
+    extra_hosts:
+      # Lets the app reach a receiver on your computer at http://host.docker.internal:<port>.
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 35s
+
+volumes:
+  db-data:

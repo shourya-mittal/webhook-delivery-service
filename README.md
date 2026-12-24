@@ -1,31 +1,109 @@
 # Webhook Delivery Service
 
 Takes events from one application and delivers them to others as signed HTTP
-webhooks. Built with Java 25, Spring Boot and PostgreSQL.
+webhooks, reliably, even when the receiver is slow, failing or down. Failed
+deliveries are retried with growing random waits. Those that run out of attempts
+are kept, and can be inspected and replayed.
 
-**Status:** in progress. The service itself is complete: it accepts events, delivers
-them with retries, and lets you inspect and replay deliveries. Docker and CI come next.
-See [docs/design.md](docs/design.md) for the design and milestones.
+Built with Java 25, Spring Boot 4 and PostgreSQL. It is a Java version of my
+TypeScript project,
+[Webhook-Delivery-Platform](https://github.com/shourya-mittal/Webhook-Delivery-Platform).
 
-## Run it on Windows without Docker
+## Architecture
+
+PostgreSQL is both the store and the work queue, so there is no message broker to run.
+
+```mermaid
+flowchart LR
+  src[Source app] -->|POST /events| api[REST API]
+  subgraph app[Spring Boot app]
+    api
+    worker[Background worker]
+  end
+  api -->|one transaction:<br/>event + deliveries| db[(PostgreSQL)]
+  worker -->|claim due rows:<br/>SKIP LOCKED + lease| db
+  worker -->|signed POST| rcv[Receivers]
+  op[Operator] -->|list, inspect, replay| api
+```
+
+The life of one delivery:
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING: event accepted
+  PENDING --> IN_FLIGHT: claimed
+  IN_FLIGHT --> SUCCEEDED: 2xx reply
+  IN_FLIGHT --> PENDING: failed, attempts left
+  IN_FLIGHT --> DEAD: failed, no attempts left
+  DEAD --> PENDING: replayed
+```
+
+If a worker dies while a delivery is `IN_FLIGHT`, another worker takes it over once the
+lease expires.
+
+## How it handles the hard cases
+
+| Problem | What it does | Code |
+|---|---|---|
+| The app stops right after accepting an event | The event and its deliveries are saved in one transaction before the caller gets an answer | `EventService` |
+| The same event is submitted twice, even at the same moment | A unique idempotency key with `ON CONFLICT DO NOTHING`. The repeat gets the original event | `EventRepository` |
+| Several workers look for work at once | `FOR UPDATE SKIP LOCKED`: each takes different rows, without waiting | `DeliveryQueue` |
+| A worker crashes while sending | Its claim is a lease. When that expires, another worker takes over | `DeliveryQueue` |
+| A stalled worker reports back too late | Each claim has a random token. A result with an old token is ignored | `DeliveryQueue` |
+| A delivery crashes every worker | Attempts are counted when claimed, so it still runs out of them | `DeliveryQueue` |
+| A receiver recovers from an outage | Exponential backoff with jitter spreads the retries out | `RetryPolicy` |
+| A receiver hangs, or sends an endless reply | A timeout, and the response body is never read | `WebhookSender` |
+| Someone sends a receiver fake requests | Every request has an HMAC-SHA256 signature | `WebhookSigner` |
+
+Delivery is **at least once**: after a crash, a receiver can get the same event again.
+It can use `webhook-id` to skip repeats.
+
+[docs/design.md](docs/design.md) lists the design decisions, the alternatives and the
+known limits.
+
+## Run it
+
+### With Docker
+
+```bash
+docker compose up --build
+```
+
+The API is at http://localhost:8080 and its key is `local-dev-key`. To deliver to a
+receiver on your own computer, register it as `http://host.docker.internal:<port>/...`.
+`docker compose down` stops everything and keeps the data. Add `-v` to delete the data.
+
+### On Windows without Docker
 
 Needs Java 25 and PostgreSQL's programs (see the top of `scripts/dev-db.ps1`).
 
 ```powershell
 . .\scripts\dev-db.ps1
-.\mvnw.cmd verify
 .\mvnw.cmd spring-boot:run
 ```
 
-Then open http://localhost:8080/actuator/health/readiness.
+## Tests
 
-With Docker running, `mvnw verify` needs no database setup: Testcontainers starts one.
+```bash
+./mvnw test      # unit tests only: fast, no database
+./mvnw verify    # everything
+```
+
+`verify` needs a PostgreSQL. With Docker running, Testcontainers starts one by itself.
+On Windows without Docker, run `. .\scripts\dev-db.ps1` first and use `.\mvnw.cmd`.
+
+There are 108 tests: 59 without a database (JUnit and Mockito) and 49 on real
+PostgreSQL. They cover duplicate and simultaneous events, competing workers, a crashed
+worker, a late result, timeouts, retries, dead-lettering, replay and clean shutdown.
+
+GitHub Actions runs them on every push, then builds the Docker image and checks the
+running containers with `scripts/smoke-test.sh`.
 
 ## API
 
 Every request except health checks needs `Authorization: Bearer <API_KEY>`.
-`dev-db.ps1` sets `API_KEY` to `local-dev-key` in your terminal. Anywhere else, set
-it yourself: the app won't start without it.
+Docker Compose and `dev-db.ps1` use `local-dev-key`. Anywhere else, set `API_KEY`
+yourself: the app won't start without it.
 
 | Method | Path | Purpose |
 |---|---|---|

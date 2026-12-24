@@ -1,0 +1,4 @@
+# Send only what the build needs.
+*
+!pom.xml
+!src
