@@ -3,10 +3,9 @@
 Takes events from one application and delivers them to others as signed HTTP
 webhooks. Built with Java 25, Spring Boot and PostgreSQL.
 
-**Status:** in progress. Events are accepted, saved and delivered by a background
-worker. Failed deliveries are retried with exponential backoff and jitter, then
-dead-lettered. An API to view and replay deliveries comes next. See
-[docs/design.md](docs/design.md) for the design and milestones.
+**Status:** in progress. The service itself is complete: it accepts events, delivers
+them with retries, and lets you inspect and replay deliveries. Docker and CI come next.
+See [docs/design.md](docs/design.md) for the design and milestones.
 
 ## Run it on Windows without Docker
 
@@ -33,6 +32,9 @@ it yourself: the app won't start without it.
 | `POST` | `/endpoints` | Register a receiver: `{ url, name?, eventTypes?, secret? }`. The response is the only one that shows the signing secret. |
 | `GET` | `/endpoints` | List receivers, newest first |
 | `POST` | `/events` | Submit `{ type, payload }`, with an optional `Idempotency-Key` header. `202` if new, `200` with the original event if the key was used before. |
+| `GET` | `/deliveries?status=&page=&size=` | List deliveries, newest first. `status` is `PENDING`, `IN_FLIGHT`, `SUCCEEDED` or `DEAD`. Pages start at 0; `size` is 1 to 100, 20 by default. |
+| `GET` | `/deliveries/{id}/attempts` | Every HTTP attempt, oldest first: status code, error, duration |
+| `POST` | `/deliveries/{id}/replay` | Send a `DEAD` delivery again with a fresh set of attempts. `409` if it isn't dead. |
 | `GET` | `/actuator/health/readiness` | Can the app serve requests? Includes the database |
 | `GET` | `/actuator/health/liveness` | Is the process healthy? Ignores the database |
 

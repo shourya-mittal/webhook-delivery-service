@@ -109,8 +109,8 @@ public class DeliveryQueue {
     @Transactional
     boolean saveResult(ClaimedDelivery delivery, AttemptResult result, DeliveryStatus next, Duration delay) {
         jdbc.sql("""
-                INSERT INTO attempts (delivery_id, status_code, error, duration_ms)
-                VALUES (:id, :statusCode, :error, :durationMs)
+                INSERT INTO attempts (delivery_id, attempted_at, status_code, error, duration_ms)
+                VALUES (:id, now() - :durationMs * interval '1 millisecond', :statusCode, :error, :durationMs)
                 """)
                 .param("id", delivery.id())
                 .param("statusCode", result.statusCode(), Types.INTEGER)
@@ -135,5 +135,24 @@ public class DeliveryQueue {
                 .param("claimToken", delivery.claimToken())
                 .update();
         return updated == 1;
+    }
+
+    /**
+     * Puts a dead delivery back in the queue. Returns false if it isn't dead or doesn't exist.
+     *
+     * The check and the change are one statement, so two replays at once can't both succeed.
+     */
+    boolean replay(UUID deliveryId) {
+        return jdbc.sql("""
+                UPDATE deliveries
+                   SET status = 'PENDING',
+                       attempt_count = 0,
+                       next_attempt_at = now(),
+                       last_error = NULL,
+                       updated_at = now()
+                 WHERE id = :id AND status = 'DEAD'
+                """)
+                .param("id", deliveryId)
+                .update() == 1;
     }
 }
