@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.shourya.webhooks.IntegrationTest;
 import com.shourya.webhooks.WebhookDeliveryApplication;
@@ -30,7 +31,7 @@ import tools.jackson.databind.json.JsonMapper;
 class DeliveryWorkerIT {
 
     private static final Duration LEASE = Duration.ofSeconds(30);
-    private static final Duration RETRY_DELAY = Duration.ofSeconds(5);
+    private static final int MAX_ATTEMPTS = 3; // the same as application-test.yaml
 
     @Autowired
     DeliveryWorker worker;
@@ -77,9 +78,11 @@ class DeliveryWorkerIT {
             worker.processBatch();
 
             assertThat(delivery()).containsEntry("status", "PENDING").containsEntry("last_error", "HTTP 503");
+            assertThat(secondsUntilNextAttempt()).as("a random wait of up to 5s").isBetween(-1.0, 5.0);
+            jdbc.sql("UPDATE deliveries SET next_attempt_at = now() + interval '1 minute'").update();
             assertThat(worker.processBatch()).as("not due yet").isZero();
 
-            jdbc.sql("UPDATE deliveries SET next_attempt_at = now()").update();
+            makeDue();
             assertThat(worker.processBatch()).as("due again").isEqualTo(1);
             assertThat(receiver.requests).hasSize(2);
         }
@@ -99,14 +102,88 @@ class DeliveryWorkerIT {
     }
 
     @Test
+    void retriesUntilTheReceiverRecovers() throws Exception {
+        var failuresLeft = new AtomicInteger(2);
+        try (var receiver = new TestReceiver(
+                exchange -> TestReceiver.reply(exchange, failuresLeft.getAndDecrement() > 0 ? 503 : 200))) {
+            submitEventFor(receiver.url());
+
+            for (int i = 0; i < 3; i++) {
+                makeDue();
+                worker.processBatch();
+            }
+
+            assertThat(delivery()).containsEntry("status", "SUCCEEDED").containsEntry("attempt_count", 3)
+                    .containsEntry("last_error", null);
+            assertThat(attemptStatusCodes()).containsExactly(503, 503, 200);
+            assertThat(receiver.requests).extracting(r -> r.headers().getFirst("webhook-id"))
+                    .as("every retry has the same id").hasSize(3).containsOnly(receiver.requests.getFirst()
+                            .headers().getFirst("webhook-id"));
+        }
+    }
+
+    @Test
+    void aDeliveryIsDeadLetteredAfterItsLastAttempt() throws Exception {
+        try (var receiver = TestReceiver.replying(500)) {
+            submitEventFor(receiver.url());
+
+            for (int i = 0; i < MAX_ATTEMPTS; i++) {
+                assertThat(delivery()).containsEntry("status", "PENDING");
+                makeDue();
+                worker.processBatch();
+            }
+
+            assertThat(delivery()).containsEntry("status", "DEAD").containsEntry("attempt_count", 3)
+                    .containsEntry("last_error", "HTTP 500").containsEntry("locked_until", null);
+            assertThat(attemptStatusCodes()).containsExactly(500, 500, 500);
+
+            makeDue();
+            assertThat(worker.processBatch()).as("dead deliveries are left alone").isZero();
+        }
+    }
+
+    @Test
+    void aCrashedWorkersDeliveryIsRecovered() throws Exception {
+        try (var receiver = TestReceiver.replying(200)) {
+            submitEventFor(receiver.url());
+            queue.claimDue(10, LEASE, MAX_ATTEMPTS); // this worker "crashes": it never saves a result
+            assertThat(worker.processBatch()).as("the lease is still running").isZero();
+
+            expireLease();
+            worker.processBatch();
+
+            assertThat(receiver.requests).hasSize(1);
+            assertThat(delivery()).containsEntry("status", "SUCCEEDED").containsEntry("attempt_count", 2);
+        }
+    }
+
+    @Test
+    void aDeliveryThatKeepsCrashingWorkersIsDeadLettered() throws Exception {
+        try (var receiver = TestReceiver.replying(200)) {
+            submitEventFor(receiver.url());
+            for (int i = 0; i < MAX_ATTEMPTS; i++) {
+                assertThat(queue.claimDue(10, LEASE, MAX_ATTEMPTS)).hasSize(1);
+                expireLease();
+            }
+            assertThat(queue.claimDue(10, LEASE, MAX_ATTEMPTS)).as("no attempts left").isEmpty();
+
+            worker.processBatch();
+
+            assertThat(receiver.requests).isEmpty();
+            assertThat(delivery()).containsEntry("status", "DEAD")
+                    .containsEntry("last_error", "worker stopped during the last attempt");
+        }
+    }
+
+    @Test
     void aSecondWorkerSkipsALockedDeliveryInsteadOfWaiting() {
         submitEventFor("http://127.0.0.1/unused");
 
         transaction.executeWithoutResult(tx -> {
-            assertThat(queue.claimDue(10, LEASE)).hasSize(1);
+            assertThat(queue.claimDue(10, LEASE, MAX_ATTEMPTS)).hasSize(1);
             // This transaction is still open, so the row is locked. Another thread uses another connection.
             List<ClaimedDelivery> second = assertTimeoutPreemptively(Duration.ofSeconds(5),
-                    () -> CompletableFuture.supplyAsync(() -> queue.claimDue(10, LEASE)).get());
+                    () -> CompletableFuture.supplyAsync(() -> queue.claimDue(10, LEASE, MAX_ATTEMPTS)).get());
             assertThat(second).isEmpty();
         });
     }
@@ -126,7 +203,7 @@ class DeliveryWorkerIT {
                 workers.add(threads.submit(() -> {
                     List<UUID> mine = new ArrayList<>();
                     List<ClaimedDelivery> batch;
-                    while (!(batch = queue.claimDue(5, LEASE)).isEmpty()) {
+                    while (!(batch = queue.claimDue(5, LEASE, MAX_ATTEMPTS)).isEmpty()) {
                         batch.forEach(d -> mine.add(d.id()));
                     }
                     return mine;
@@ -143,18 +220,20 @@ class DeliveryWorkerIT {
     @Test
     void anExpiredLeaseLetsAnotherWorkerTakeOverAndTheLateResultIsIgnored() {
         submitEventFor("http://127.0.0.1/unused");
-        ClaimedDelivery stalled = queue.claimDue(10, LEASE).getFirst();
-        assertThat(queue.claimDue(10, LEASE)).as("the lease protects it").isEmpty();
+        ClaimedDelivery stalled = queue.claimDue(10, LEASE, MAX_ATTEMPTS).getFirst();
+        assertThat(queue.claimDue(10, LEASE, MAX_ATTEMPTS)).as("the lease protects it").isEmpty();
 
-        jdbc.sql("UPDATE deliveries SET locked_until = now() - interval '1 second'").update();
-        ClaimedDelivery takenOver = queue.claimDue(10, LEASE).getFirst();
+        expireLease();
+        ClaimedDelivery takenOver = queue.claimDue(10, LEASE, MAX_ATTEMPTS).getFirst();
         assertThat(takenOver.id()).isEqualTo(stalled.id());
         assertThat(takenOver.attemptCount()).isEqualTo(2);
 
-        assertThat(queue.saveResult(stalled, new AttemptResult(500, "HTTP 500", 1), RETRY_DELAY)).isFalse();
+        assertThat(queue.saveResult(stalled, new AttemptResult(500, "HTTP 500", 1),
+                DeliveryStatus.PENDING, Duration.ZERO)).isFalse();
         assertThat(delivery()).containsEntry("status", "IN_FLIGHT");
 
-        assertThat(queue.saveResult(takenOver, new AttemptResult(200, null, 1), RETRY_DELAY)).isTrue();
+        assertThat(queue.saveResult(takenOver, new AttemptResult(200, null, 1),
+                DeliveryStatus.SUCCEEDED, Duration.ZERO)).isTrue();
         assertThat(delivery()).containsEntry("status", "SUCCEEDED");
         assertThat(jdbc.sql("SELECT count(*) FROM attempts").query(Integer.class).single())
                 .as("both requests were really sent, so both are logged").isEqualTo(2);
@@ -197,6 +276,23 @@ class DeliveryWorkerIT {
     private UUID submitEventFor(String url) {
         endpoint(url);
         return submitEvent();
+    }
+
+    private void makeDue() {
+        jdbc.sql("UPDATE deliveries SET next_attempt_at = now()").update();
+    }
+
+    private void expireLease() {
+        jdbc.sql("UPDATE deliveries SET locked_until = now() - interval '1 second'").update();
+    }
+
+    private double secondsUntilNextAttempt() {
+        return jdbc.sql("SELECT extract(epoch FROM next_attempt_at - now()) FROM deliveries")
+                .query(Double.class).single();
+    }
+
+    private List<Integer> attemptStatusCodes() {
+        return jdbc.sql("SELECT status_code FROM attempts ORDER BY id").query(Integer.class).list();
     }
 
     /** The only row in the deliveries table. */

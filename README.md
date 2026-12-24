@@ -4,9 +4,9 @@ Takes events from one application and delivers them to others as signed HTTP
 webhooks. Built with Java 25, Spring Boot and PostgreSQL.
 
 **Status:** in progress. Events are accepted, saved and delivered by a background
-worker. Failed deliveries are retried after a fixed delay for now. Backoff and
-dead-lettering come next. See [docs/design.md](docs/design.md) for the design and
-milestones.
+worker. Failed deliveries are retried with exponential backoff and jitter, then
+dead-lettered. An API to view and replay deliveries comes next. See
+[docs/design.md](docs/design.md) for the design and milestones.
 
 ## Run it on Windows without Docker
 
@@ -79,4 +79,10 @@ success. Anything else, including a redirect or a timeout, is a failed attempt.
 | `BATCH_SIZE` | `10` | Deliveries claimed and sent at once by one worker |
 | `REQUEST_TIMEOUT` | `10s` | How long to wait for a receiver |
 | `LEASE` | `30s` | How long a claim lasts before another worker may take over. Must be longer than the timeout |
-| `RETRY_DELAY` | `5s` | Wait after a failed attempt |
+| `MAX_ATTEMPTS` | `5` | Failed attempts before a delivery is dead-lettered |
+| `BASE_DELAY` | `5s` | Longest wait after the first failure. It doubles after each one |
+| `MAX_DELAY` | `15m` | The wait never exceeds this |
+
+Each wait is random between zero and its limit. With the defaults, the limits are 5,
+10, 20 and 40 seconds, so a receiver that stays down for more than about 75 seconds
+will have dead deliveries. Raise `MAX_ATTEMPTS` to survive longer outages.

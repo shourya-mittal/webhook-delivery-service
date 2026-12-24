@@ -17,6 +17,8 @@ same design, normal Spring Boot code, small enough to explain fully in an interv
 | Payloads are stored as `json` | Keeps the text as sent; we never search inside it | `jsonb`: rejects `\u0000` and very large numbers, and reorders keys |
 | The request timeout stops at the response headers; the body is never read | A huge or endless response can't hold up a worker | Read the body and store it |
 | Redirects are not followed | A receiver can't pass a signed request on to an internal address | Follow them |
+| Exponential backoff with full jitter | Gives a struggling receiver room, and spreads out deliveries that failed together | A fixed delay: they would all retry at once |
+| Attempts are counted when claimed, not after sending | A delivery that crashes every worker still runs out of attempts | Count when saving the result: a crash would never be counted |
 | Unknown JSON fields are rejected | A typo such as `eventType` would otherwise subscribe a receiver to everything | Ignore them (the usual default) |
 | The signing secret is shown only when a receiver is created | Listing receivers shouldn't expose every secret | Return it every time |
 | Flyway owns the schema; Hibernate only validates it | Schema changes are reviewed and versioned | `ddl-auto: update` |
@@ -40,6 +42,7 @@ Version 2: OpenAPI docs, k6 load test, deployment.
 - Signing secrets are stored as plain text, because the worker needs the original value to sign.
 - One shared API key: no users, and no separation between customers.
 - The same idempotency key with a different body still returns the original event. The new body is ignored.
+- Every failure is retried, even a `400` or `404` that is unlikely to succeed later.
 - Idempotency keys never expire.
 - A worker waits for its whole batch, so one slow receiver can delay the next batch by up to the request timeout.
 - If a worker dies while sending, that attempt has no log row, but it still counts in `attempt_count`.

@@ -17,7 +17,9 @@ public record DeliveryProperties(
         @Min(1) @Max(100) int batchSize,
         @NotNull Duration requestTimeout,
         @NotNull Duration lease,
-        @NotNull Duration retryDelay) {
+        @Min(1) int maxAttempts,
+        @NotNull Duration baseDelay,
+        @NotNull Duration maxDelay) {
 
     /** Otherwise another worker could take over a delivery that is still being sent. */
     @AssertTrue(message = "lease must be longer than request-timeout")

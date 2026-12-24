@@ -23,7 +23,8 @@ class WebhookSenderTest {
     private final WebhookSender sender = new WebhookSender(
             new DeliveryConfig().webhookHttpClient(),
             JsonMapper.shared(),
-            new DeliveryProperties(10, Duration.ofMillis(500), Duration.ofSeconds(30), Duration.ofSeconds(5)));
+            new DeliveryProperties(10, Duration.ofMillis(500), Duration.ofSeconds(30),
+                    3, Duration.ofSeconds(5), Duration.ofMinutes(15)));
 
     @Test
     void sendsASignedRequestThatTheReceiverCanVerify() throws Exception {

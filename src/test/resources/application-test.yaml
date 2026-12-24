@@ -3,6 +3,7 @@ app:
   delivery:
     worker-enabled: false # tests call the worker directly, so they control the timing
     request-timeout: 500ms
+    max-attempts: 3
 
 spring:
   # Used only when TEST_DB=local. Otherwise Testcontainers supplies the connection.

@@ -25,19 +25,44 @@ public class DeliveryQueue {
     }
 
     /**
+     * Gives up on deliveries whose worker died during the last allowed attempt.
+     * Nobody is left to save a result for them, and claimDue won't pick them up again.
+     */
+    int deadLetterAbandoned(int maxAttempts) {
+        return jdbc.sql("""
+                UPDATE deliveries
+                   SET status = 'DEAD',
+                       last_error = 'worker stopped during the last attempt',
+                       locked_until = NULL,
+                       claim_token = NULL,
+                       updated_at = now()
+                 WHERE id IN (SELECT id
+                                FROM deliveries
+                               WHERE status = 'IN_FLIGHT' AND locked_until < now()
+                                 AND attempt_count >= :maxAttempts
+                                 FOR UPDATE SKIP LOCKED)
+                """)
+                .param("maxAttempts", maxAttempts)
+                .update();
+    }
+
+    /**
      * Claims deliveries that are due, or whose worker's lease ran out.
      *
      * FOR UPDATE locks the chosen rows, and SKIP LOCKED makes other workers pass over them
      * instead of waiting. The locks last only for this one statement. After that, status and
      * locked_until (the lease) keep other workers away while the request is sent.
+     *
+     * Attempts are counted here, not after sending, so a delivery that crashes every worker
+     * still runs out of attempts.
      */
-    List<ClaimedDelivery> claimDue(int limit, Duration lease) {
+    List<ClaimedDelivery> claimDue(int limit, Duration lease, int maxAttempts) {
         return jdbc.sql("""
                 WITH due AS (
                     SELECT id
                       FROM deliveries
                      WHERE (status = 'PENDING' AND next_attempt_at <= now())
-                        OR (status = 'IN_FLIGHT' AND locked_until < now())
+                        OR (status = 'IN_FLIGHT' AND locked_until < now() AND attempt_count < :maxAttempts)
                      ORDER BY next_attempt_at
                      LIMIT :limit
                        FOR UPDATE SKIP LOCKED
@@ -60,6 +85,7 @@ public class DeliveryQueue {
                 """)
                 .param("limit", limit)
                 .param("leaseMs", lease.toMillis())
+                .param("maxAttempts", maxAttempts)
                 .query((row, n) -> new ClaimedDelivery(
                         row.getObject("id", UUID.class),
                         row.getObject("claim_token", UUID.class),
@@ -74,14 +100,14 @@ public class DeliveryQueue {
     }
 
     /**
-     * Logs the attempt and moves the delivery on. Returns false if this worker no longer owns it.
+     * Logs the attempt and moves the delivery to its next status. Returns false if this worker no longer owns it.
      *
      * If our lease ran out and another worker claimed the delivery, its claim_token has changed,
      * so the UPDATE matches nothing and our late result can't overwrite the newer claim.
      * The attempt is still logged, because the request really was sent.
      */
     @Transactional
-    boolean saveResult(ClaimedDelivery delivery, AttemptResult result, Duration retryDelay) {
+    boolean saveResult(ClaimedDelivery delivery, AttemptResult result, DeliveryStatus next, Duration delay) {
         jdbc.sql("""
                 INSERT INTO attempts (delivery_id, status_code, error, duration_ms)
                 VALUES (:id, :statusCode, :error, :durationMs)
@@ -102,8 +128,8 @@ public class DeliveryQueue {
                        updated_at = now()
                  WHERE id = :id AND claim_token = :claimToken
                 """)
-                .param("status", result.succeeded() ? "SUCCEEDED" : "PENDING")
-                .param("delayMs", result.succeeded() ? 0 : retryDelay.toMillis())
+                .param("status", next.name())
+                .param("delayMs", delay.toMillis())
                 .param("error", result.error(), Types.VARCHAR)
                 .param("id", delivery.id())
                 .param("claimToken", delivery.claimToken())
