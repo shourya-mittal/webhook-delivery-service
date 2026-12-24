@@ -20,6 +20,13 @@ spring:
       # Reject unknown JSON fields. Otherwise a typo such as "eventType" is ignored
       # and the receiver silently gets every event.
       fail-on-unknown-properties: true
+      # Keep decimals in payloads exact. The default (double) would round long ones.
+      use-big-decimal-for-floats: true
+    factory:
+      constraints:
+        read:
+          # 256 KB per request body. Larger ones get a 413.
+          max-document-length: 262144
 
 app:
   # Callers send this as "Authorization: Bearer <key>". There is no default, so the app won't start without it.
