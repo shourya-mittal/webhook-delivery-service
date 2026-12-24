@@ -1,0 +1,6 @@
+# Used only when TEST_DB=local. Otherwise Testcontainers supplies the connection.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5434/webhooks_test
+    username: postgres
+    password: ""

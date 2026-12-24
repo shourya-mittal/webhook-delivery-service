@@ -1,0 +1,10 @@
+target/
+.local/
+.env*
+!.env.example
+*.log
+.idea/
+*.iml
+.vscode/
+.claude/settings.local.json
+PROGRESS.md

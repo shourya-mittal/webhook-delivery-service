@@ -1,0 +1,30 @@
+spring:
+  application:
+    name: webhook-delivery-service
+  datasource:
+    # ${NAME:default} reads an environment variable, with a default for local development.
+    url: ${DB_URL:jdbc:postgresql://localhost:5434/webhooks}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:}
+    hikari:
+      # Fail after 3s, not the default 30s, so health checks report a database outage quickly.
+      connection-timeout: 3000
+  jpa:
+    hibernate:
+      # Flyway owns the schema. Hibernate only checks that entities match it.
+      ddl-auto: validate
+    # Don't hold a database connection open while the HTTP response is written.
+    open-in-view: false
+
+server:
+  port: ${PORT:8080}
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        # Liveness stays database-free, so a database blip doesn't restart the app.
+        readiness:
+          include: readinessState,db
