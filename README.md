@@ -1,5 +1,7 @@
 # Webhook Delivery Service
 
+[![CI](https://github.com/shourya-mittal/webhook-delivery-service/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shourya-mittal/webhook-delivery-service/actions/workflows/ci.yml)
+
 Takes events from one application and delivers them to others as signed HTTP
 webhooks, reliably, even when the receiver is slow, failing or down. Failed
 deliveries are retried with growing random waits. Those that run out of attempts
