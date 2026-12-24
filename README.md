@@ -3,8 +3,10 @@
 Takes events from one application and delivers them to others as signed HTTP
 webhooks. Built with Java 25, Spring Boot and PostgreSQL.
 
-**Status:** in progress. You can register receivers and submit events, which are saved
-with one pending delivery per interested receiver. Sending them comes next. See [docs/design.md](docs/design.md) for the design and milestones.
+**Status:** in progress. Events are accepted, saved and delivered by a background
+worker. Failed deliveries are retried after a fixed delay for now. Backoff and
+dead-lettering come next. See [docs/design.md](docs/design.md) for the design and
+milestones.
 
 ## Run it on Windows without Docker
 
@@ -51,3 +53,30 @@ Request bodies are limited to 256 KB (`413` above that). Errors use the standard
 {"title": "Bad Request", "status": 400, "detail": "Some fields are invalid.",
  "errors": {"url": "must be an absolute http or https URL"}}
 ```
+
+## What a receiver gets
+
+```http
+POST /your/webhook HTTP/1.1
+Content-Type: application/json
+webhook-id: 3e55046f-...         # the event id, the same on every retry: use it to skip repeats
+webhook-timestamp: 1793738785    # Unix seconds, part of the signature
+webhook-signature: v1=5f1c...    # hex HMAC-SHA256(secret, "<timestamp>.<body>")
+
+{"id": "3e55046f-...", "type": "order.created", "createdAt": "...", "data": { ... }}
+```
+
+To verify it, recompute the HMAC over the raw body, compare in constant time, and
+reject old timestamps (for example, more than 5 minutes). Any `2xx` reply means
+success. Anything else, including a redirect or a timeout, is a failed attempt.
+
+## Worker settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WORKER_ENABLED` | `true` | Set to `false` to run only the API |
+| `POLL_INTERVAL` | `1s` | How often to look for work when idle |
+| `BATCH_SIZE` | `10` | Deliveries claimed and sent at once by one worker |
+| `REQUEST_TIMEOUT` | `10s` | How long to wait for a receiver |
+| `LEASE` | `30s` | How long a claim lasts before another worker may take over. Must be longer than the timeout |
+| `RETRY_DELAY` | `5s` | Wait after a failed attempt |

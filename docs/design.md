@@ -9,12 +9,14 @@ same design, normal Spring Boot code, small enough to explain fully in an interv
 |---|---|---|
 | PostgreSQL is the store and the queue | An event and its deliveries commit in one transaction | A broker adds a second system that can disagree with the database |
 | One app runs the API and the worker | Less to run and explain; more copies are still safe | Separate services |
-| JPA for ordinary reads and writes, native SQL for claims and duplicate-safe inserts | The exact locking SQL stays visible | JPA only hides it; JDBC only means more mapping code |
+| JPA for ordinary reads and writes, plain SQL for claims and duplicate-safe inserts | The exact locking SQL stays visible | JPA only hides it; JDBC only means more mapping code |
 | Claim, send and save are separate steps, with no transaction open while sending | A slow receiver never holds a database connection | One long transaction |
 | Each claim gets a random `claim_token`, checked when saving the result | Replay resets `attempt_count`, so a very late result could match a newer claim by count | Checking `attempt_count`, as the TypeScript version does |
 | Every endpoint except health needs the API key | There is no public dashboard here | Open reads |
 | Duplicates are caught by a unique constraint with `ON CONFLICT DO NOTHING` | It is safe when two identical requests arrive together | `SELECT` first, then `INSERT`: both requests can pass the check |
 | Payloads are stored as `json` | Keeps the text as sent; we never search inside it | `jsonb`: rejects `\u0000` and very large numbers, and reorders keys |
+| The request timeout stops at the response headers; the body is never read | A huge or endless response can't hold up a worker | Read the body and store it |
+| Redirects are not followed | A receiver can't pass a signed request on to an internal address | Follow them |
 | Unknown JSON fields are rejected | A typo such as `eventType` would otherwise subscribe a receiver to everything | Ignore them (the usual default) |
 | The signing secret is shown only when a receiver is created | Listing receivers shouldn't expose every secret | Return it every time |
 | Flyway owns the schema; Hibernate only validates it | Schema changes are reviewed and versioned | `ddl-auto: update` |
@@ -39,6 +41,8 @@ Version 2: OpenAPI docs, k6 load test, deployment.
 - One shared API key: no users, and no separation between customers.
 - The same idempotency key with a different body still returns the original event. The new body is ignored.
 - Idempotency keys never expire.
+- A worker waits for its whole batch, so one slow receiver can delay the next batch by up to the request timeout.
+- If a worker dies while sending, that attempt has no log row, but it still counts in `attempt_count`.
 - Receiver URLs may point at private addresses, so only trusted callers should hold the key.
 
 Out of scope: Kafka, Redis, Kubernetes, microservices.

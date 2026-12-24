@@ -1,5 +1,8 @@
 app:
   api-key: test-api-key
+  delivery:
+    worker-enabled: false # tests call the worker directly, so they control the timing
+    request-timeout: 500ms
 
 spring:
   # Used only when TEST_DB=local. Otherwise Testcontainers supplies the connection.

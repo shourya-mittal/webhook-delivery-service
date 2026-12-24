@@ -31,6 +31,14 @@ spring:
 app:
   # Callers send this as "Authorization: Bearer <key>". There is no default, so the app won't start without it.
   api-key: ${API_KEY:}
+  delivery:
+    worker-enabled: ${WORKER_ENABLED:true}
+    poll-interval: ${POLL_INTERVAL:1s}
+    batch-size: ${BATCH_SIZE:10}
+    request-timeout: ${REQUEST_TIMEOUT:10s}
+    # How long a claim lasts. If the worker dies, another one takes over after this.
+    lease: ${LEASE:30s}
+    retry-delay: ${RETRY_DELAY:5s}
 
 server:
   port: ${PORT:8080}
