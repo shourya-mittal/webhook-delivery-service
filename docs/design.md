@@ -1,7 +1,7 @@
 # Design
 
 A Java version of [Webhook-Delivery-Platform](https://github.com/shourya-mittal/Webhook-Delivery-Platform):
-same design, normal Spring Boot code, small enough to explain fully in an interview.
+same design, normal Spring Boot code.
 
 ## Decisions
 
