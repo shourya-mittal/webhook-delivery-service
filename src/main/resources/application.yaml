@@ -15,6 +15,15 @@ spring:
       ddl-auto: validate
     # Don't hold a database connection open while the HTTP response is written.
     open-in-view: false
+  jackson:
+    deserialization:
+      # Reject unknown JSON fields. Otherwise a typo such as "eventType" is ignored
+      # and the receiver silently gets every event.
+      fail-on-unknown-properties: true
+
+app:
+  # Callers send this as "Authorization: Bearer <key>". There is no default, so the app won't start without it.
+  api-key: ${API_KEY:}
 
 server:
   port: ${PORT:8080}

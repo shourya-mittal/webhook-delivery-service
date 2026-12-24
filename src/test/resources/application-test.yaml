@@ -1,5 +1,8 @@
-# Used only when TEST_DB=local. Otherwise Testcontainers supplies the connection.
+app:
+  api-key: test-api-key
+
 spring:
+  # Used only when TEST_DB=local. Otherwise Testcontainers supplies the connection.
   datasource:
     url: jdbc:postgresql://localhost:5434/webhooks_test
     username: postgres

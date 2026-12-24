@@ -13,6 +13,8 @@ same design, normal Spring Boot code, small enough to explain fully in an interv
 | Claim, send and save are separate steps, with no transaction open while sending | A slow receiver never holds a database connection | One long transaction |
 | Each claim gets a random `claim_token`, checked when saving the result | Replay resets `attempt_count`, so a very late result could match a newer claim by count | Checking `attempt_count`, as the TypeScript version does |
 | Every endpoint except health needs the API key | There is no public dashboard here | Open reads |
+| Unknown JSON fields are rejected | A typo such as `eventType` would otherwise subscribe a receiver to everything | Ignore them (the usual default) |
+| The signing secret is shown only when a receiver is created | Listing receivers shouldn't expose every secret | Return it every time |
 | Flyway owns the schema; Hibernate only validates it | Schema changes are reviewed and versioned | `ddl-auto: update` |
 
 Delivery is **at least once**. Receivers use the stable `webhook-id` to ignore repeats.
@@ -28,5 +30,11 @@ Delivery is **at least once**. Receivers use the stable `webhook-id` to ignore r
 7. Docker, GitHub Actions, README
 
 Version 2: OpenAPI docs, k6 load test, deployment.
+
+## Known limits
+
+- Signing secrets are stored as plain text, because the worker needs the original value to sign.
+- One shared API key: no users, and no separation between customers.
+- Receiver URLs may point at private addresses, so only trusted callers should hold the key.
 
 Out of scope: Kafka, Redis, Kubernetes, microservices.

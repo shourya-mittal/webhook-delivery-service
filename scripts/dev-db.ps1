@@ -1,6 +1,6 @@
 # Local PostgreSQL without Docker, on 127.0.0.1:5434.
 #
-#   . .\scripts\dev-db.ps1          # start it, and make this terminal's tests use it
+#   . .\scripts\dev-db.ps1          # start it, and set up this terminal to run the app and tests
 #   . .\scripts\dev-db.ps1 -Stop    # stop it (data is kept in .local\pgdata)
 #
 # It needs PostgreSQL's programs: set PG_BIN to their folder, or keep the
@@ -42,4 +42,5 @@ foreach ($db in 'webhooks', 'webhooks_test') {
 }
 
 $env:TEST_DB = 'local'
+if (-not $env:API_KEY) { $env:API_KEY = 'local-dev-key' } # for this computer only
 Write-Host 'PostgreSQL is running on 127.0.0.1:5434 (databases: webhooks, webhooks_test)'
